@@ -1,0 +1,43 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import handler, {edit} from '../netlify/functions/update.mjs'
+import {readFileSync} from 'node:fs'
+
+test('exact first match preserves status, comments, case and line endings',()=>{
+  const source='/A x\r\n/a  old 302 # note\r\n/a other'
+  assert.equal(edit(source,'a','https://example.org').content,source.replace('old','https://example.org'))
+  assert.equal(edit(source,'/b','https://example.org').content,source+'\r\n/b https://example.org\r\n')
+  const real=readFileSync('_redirects','utf8')
+  assert.equal(edit(real,'/room/image','https://example.org').action,'Updated')
+})
+
+test('rejects rule injection, unsafe schemes and reserved routes',()=>{
+  for(const path of ['/update','/*','/../test','/x\n/y','//example.org',''])
+    assert.equal(edit('',path,'https://example.org'),null)
+  for(const url of ['javascript:alert(1)','https://a\n/b https://c','https://','https://a 301'])
+    assert.equal(edit('','/a',url),null)
+})
+
+test('only an authenticated same-origin save can write the current revision',async t=>{
+  const origin='https://example.org'
+  const post=(data,site=origin)=>handler(new Request(origin+'/update',{method:'POST',headers:{origin:site},body:new URLSearchParams(data)}))
+  const password='test-only-password-12345'
+  process.env.REDIRECT_PASSWORD=password
+  process.env.REDIRECT_GITHUB_TOKEN='test'
+  const api=t.mock.method(globalThis,'fetch',async (url,options)=>{
+    if(options.method==='PUT'){
+      const data=JSON.parse(options.body)
+      assert.equal(data.sha,'revision')
+      assert.equal(Buffer.from(data.content,'base64').toString(),'/a https://new.org\n')
+      return new Response()
+    }
+    return Response.json({encoding:'base64',sha:'revision',content:Buffer.from('/a https://old.org\n').toString('base64')})
+  })
+  assert.equal((await post({password:'wrong'})).status,401)
+  assert.equal((await post({password},'https://other.org')).status,403)
+  assert.equal((await post({token:'9999999999999.fake'})).status,401)
+  const token=(await (await post({password})).text()).match(/name="token" value="([^"]+)"/)[1]
+  assert.equal(api.mock.callCount(),0)
+  assert.equal((await post({token,path:'/a',url:'https://new.org'})).status,200)
+  assert.equal(api.mock.callCount(),2)
+})
