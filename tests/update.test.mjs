@@ -24,6 +24,10 @@ test('only an authenticated same-origin save can write the current revision',asy
   const password='test-only-password-12345'
   process.env.REDIRECT_PASSWORD=password
   process.env.REDIRECT_GITHUB_TOKEN='test'
+  // no-referrer makes browsers send Origin: null on form POSTs.
+  const login = await handler(new Request(origin + "/update"))
+  assert.equal(login.headers.get("referrer-policy"), "same-origin")
+  assert.equal((await post({password}, "null")).status, 403)
   const api=t.mock.method(globalThis,'fetch',async (url,options)=>{
     if(options.method==='PUT'){
       const data=JSON.parse(options.body)
