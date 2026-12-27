@@ -45,3 +45,30 @@ test('only an authenticated same-origin save can write the current revision',asy
   assert.equal((await post({token,path:'/a',url:'https://new.org'})).status,200)
   assert.equal(api.mock.callCount(),2)
 })
+
+test('configuration failures never show a sign-in form that cannot work',async t=>{
+  const origin='https://example.org'
+  const password='test-only-16char'
+  const login=()=>handler(new Request(origin+'/update/',{
+    method:'POST',headers:{origin},body:new URLSearchParams({password})
+  }))
+  const api=t.mock.method(globalThis,'fetch',()=>{throw Error('unexpected GitHub call')})
+  delete process.env.REDIRECT_PASSWORD
+  delete process.env.REDIRECT_GITHUB_TOKEN
+  const disabled=await handler(new Request(origin+'/update'))
+  assert.equal(disabled.status,503)
+  const html=await disabled.text()
+  assert.match(html,/REDIRECT_PASSWORD/)
+  assert.doesNotMatch(html,/<form/)
+  process.env.REDIRECT_PASSWORD=password
+  const missing=await login()
+  assert.equal(missing.status,503)
+  const message=await missing.text()
+  assert.match(message,/REDIRECT_GITHUB_TOKEN/)
+  assert.doesNotMatch(message,/<form/)
+  process.env.REDIRECT_GITHUB_TOKEN='mock'
+  const allowed=await login()
+  assert.equal(allowed.status,200)
+  assert.match(await allowed.text(),/Save redirect/)
+  assert.equal(api.mock.callCount(),0)
+})
