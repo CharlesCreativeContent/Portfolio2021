@@ -14,6 +14,7 @@ const headers = {
 }
 
 function page(message = '', token = '', status = 200) {
+  const disabled = status === 503
   return new Response(`<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Redirects | Shawn Charles</title>
@@ -25,15 +26,15 @@ label{display:block;margin-top:20px}input,button{width:100%;padding:13px;border-
 input{margin-top:6px;background:#101722;color:white;border:1px solid #607086}
 button{background:#77e3ca;color:#102328;font-weight:bold;border:0;margin:24px 0 12px;cursor:pointer}
 </style><main><small>SHAWN CHARLES / ADMIN</small>
-<h1>${token ? 'Edit a redirect' : 'Redirect sign-in'}</h1>
+<h1>${disabled ? 'Editor unavailable' : token ? 'Edit a redirect' : 'Redirect sign-in'}</h1>
 ${message ? '<p role="status">'+message+'</p>' : ''}
-<form method="post" action="/update">
+${disabled ? '' : `<form method="post">
 ${token ? `<input type="hidden" name="token" value="${token}">
 <p>Existing paths are updated. New paths are added. Capitalization matters.</p>
 <label>Short path<input required name="path" placeholder="/newsletter" maxlength="200" autocapitalize="none" spellcheck="false"></label>
 <label>Destination URL<input required type="url" name="url" maxlength="2048" placeholder="https://example.com/news"></label>
 <button>Save redirect</button>` : `<label>Admin password<input required type="password" name="password" autocomplete="current-password"></label><button>Continue</button>`}
-</form>${token ? '<a href="/update">Close editor</a>' : ''}</main></html>`, {headers,status})
+</form>`}${token ? '<a href="/update">Close editor</a>' : ''}</main></html>`, {headers,status})
 }
 
 export function edit(source, path, url) {
@@ -66,8 +67,8 @@ function equal(a,b) {
 
 export default async function handler(request) {
   const { REDIRECT_PASSWORD: password, REDIRECT_GITHUB_TOKEN: key } = process.env
-  if (!key || !password || password.length < 20)
-    return page('Editor disabled. Check deployment settings.', '', 503)
+  if (!password?.trim())
+    return page('Set REDIRECT_PASSWORD for production Functions in Netlify and redeploy.', '', 503)
   if (request.method === 'GET') return page()
   if (request.method !== 'POST') return page('Method unavailable.', '', 405)
   const origin = new URL(request.url).origin
@@ -80,8 +81,11 @@ export default async function handler(request) {
   const token = body.get('token')
   if (!token) {
     if (!equal(body.get('password') || '',password)) return page('Incorrect password.', '', 401)
+    if (!key?.trim())
+      return page('Set REDIRECT_GITHUB_TOKEN for production Functions in Netlify and redeploy.', '', 503)
     return page('',fresh())
   }
+  if (!key?.trim()) return page('GitHub access is unavailable. Sign in again after redeploying.', '', 503)
   const expires = token.split('.')[0]
   if (!(Number(expires) > Date.now()) || !equal(token,sign(expires)))
     return page('Please sign in again.', '', 401)
