@@ -32,14 +32,22 @@ ${disabled ? '' : `<form method="post">
 ${token ? `<input type="hidden" name="token" value="${token}">
 <p>Existing paths are updated. New paths are added. Capitalization matters.</p>
 <label>Short path<input required name="path" placeholder="/newsletter" maxlength="200" autocapitalize="none" spellcheck="false"></label>
-<label>Destination URL<input required type="url" name="url" maxlength="2048" placeholder="https://example.com/news"></label>
+<label>Destination URL<input required type="text" inputmode="url" autocapitalize="none" spellcheck="false" name="url" maxlength="2048" placeholder="https://example.com/news"></label>
 <button>Save redirect</button>` : `<label>Admin password<input required type="password" name="password" autocomplete="current-password"></label><button>Continue</button>`}
 </form>`}${token ? '<a href="/update">Close editor</a>' : ''}</main></html>`, {headers,status})
 }
 
+// Netlify treats /path and /path/ as the same rule.
+const stripSlash = path => path.replace(/(.)\/$/, '$1')
+
 export function edit(source, path, url) {
   if (typeof path !== 'string' || typeof url !== 'string') return null
+  path = path.trim()
+  url = url.trim()
   if (!path.startsWith('/')) path = '/' + path
+  path = stripSlash(path)
+  // Allow "example.com/news" without a scheme.
+  if (/^[\w-]+(\.[\w-]+)+(?:[/?#]|$)/.test(url)) url = 'https://' + url
   if (path.length > 200 || !/^\/[\w~-][\w.~/-]*$/.test(path) ||
       path.split('/').slice(1).some(part => !part || part === '.' || part === '..') ||
       /^\/update(?:\/|$)/i.test(path) ||
@@ -51,13 +59,23 @@ export function edit(source, path, url) {
   const lines = source.split('\n')
   for (const [i, line] of lines.entries()) {
     const match = line.match(/^(\s*(\S+)\s+)(\S+)/)
-    if (match?.[2] !== path) continue
+    if (!match || stripSlash(match[2]) !== path) continue
     lines[i] = match[1] + url + line.slice(match[0].length)
     return { content: lines.join('\n'), action: 'Updated' }
   }
   const newline = source.includes('\r\n') ? '\r\n' : '\n'
   const separator = source && !source.endsWith('\n') ? newline : ''
   return { content: source + separator + path + ' ' + url + newline, action: 'Added' }
+}
+
+function githubError(response) {
+  const reason = {
+    401: 'The token is invalid or expired. Replace REDIRECT_GITHUB_TOKEN in Netlify and redeploy.',
+    403: 'The token lacks Contents read and write access, or GitHub is rate limiting it.',
+    404: 'The token cannot access this repository. Give it Contents read and write access.'
+  }[response.status] || 'Check GitHub before retrying.'
+  console.error('GitHub request failed with status', response.status)
+  return `Not saved. GitHub returned ${response.status}. ${reason}`
 }
 
 function equal(a,b) {
@@ -94,7 +112,7 @@ export default async function handler(request) {
   const auth = { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' }
   try {
     const read = await fetch(endpoint+'?ref=main',{headers:auth,cache:'no-store'})
-    if (!read.ok) throw Error()
+    if (!read.ok) return page(githubError(read),token,502)
     const file = await read.json()
     if (file.encoding !== 'base64' || !file.content) throw Error()
     const source = Buffer.from(file.content,'base64').toString()
@@ -106,9 +124,10 @@ export default async function handler(request) {
       content:Buffer.from(change.content).toString('base64')
     })})
     if (write.status === 409) return page('The file changed. Review it before retrying.',token,409)
-    if (!write.ok) throw Error()
+    if (!write.ok) return page(githubError(write),token,502)
     return page(change.action + ' redirect in GitHub. It goes live after deployment.', token)
-  } catch {
+  } catch (error) {
+    console.error('Redirect save failed:', error.name)
     return page('Could not confirm the save. Check GitHub before retrying.',token,502)
   }
 }
