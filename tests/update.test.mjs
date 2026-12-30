@@ -72,3 +72,33 @@ test('configuration failures never show a sign-in form that cannot work',async t
   assert.match(await allowed.text(),/Save redirect/)
   assert.equal(api.mock.callCount(),0)
 })
+
+test('forgiving input still updates the existing line or appends one',()=>{
+  const source='/a https://old.org\n/b/ https://old.org'
+  assert.equal(edit(source,' /a/ ',' new.org/x ').content,'/a https://new.org/x\n/b/ https://old.org')
+  assert.equal(edit(source,'b','https://new.org').content,'/a https://old.org\n/b/ https://new.org')
+  assert.equal(edit(source,'c','new.org').content,source+'\n/c https://new.org\n')
+  for(const url of ['/x','hello','javascript:alert(1)','new.org 301']) assert.equal(edit(source,'/a',url),null)
+  for(const path of ['/','//','/update/']) assert.equal(edit(source,path,'https://new.org'),null)
+})
+
+test('GitHub failures name the cause on read and write',async t=>{
+  process.env.REDIRECT_PASSWORD='test-only-16char'
+  process.env.REDIRECT_GITHUB_TOKEN='mock'
+  const origin='https://example.org'
+  const post=data=>handler(new Request(origin+'/update',{method:'POST',headers:{origin},body:new URLSearchParams(data)}))
+  const token=(await (await post({password:'test-only-16char'})).text()).match(/name="token" value="([^"]+)"/)[1]
+  t.mock.method(console,'error',()=>{})
+  let readStatus=401
+  t.mock.method(globalThis,'fetch',async (url,options)=>
+    options.method==='PUT' ? new Response('',{status:403}) : Response.json(
+      {encoding:'base64',sha:'x',content:Buffer.from('/a https://old.org\n').toString('base64')},{status:readStatus}))
+  const save=()=>post({token,path:'/a',url:'https://new.org'})
+  let result=await save()
+  assert.equal(result.status,502)
+  assert.match(await result.text(),/401.*expired/)
+  readStatus=200
+  result=await save()
+  assert.equal(result.status,502)
+  assert.match(await result.text(),/403.*read and write/)
+})
